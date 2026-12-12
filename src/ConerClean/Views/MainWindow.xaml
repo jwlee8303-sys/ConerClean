@@ -42,7 +42,7 @@
                         Cursor="Hand"
                         Click="OnUpdateClick" />
                 <TextBlock x:Name="VersionText"
-                           Text="v0.1.0"
+                           Text="v0.2.0"
                            VerticalAlignment="Center"
                            FontSize="12"
                            FontWeight="SemiBold"
