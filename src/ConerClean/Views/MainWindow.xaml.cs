@@ -8,6 +8,7 @@ using ConerClean.Core.Detection;
 using ConerClean.Core.Naming;
 using ConerClean.Core.Pipeline;
 using ConerClean.Core.Removal;
+using ConerClean.Core.Updates;
 using ConerClean.IO;
 using ConerClean.Services;
 
@@ -23,8 +24,11 @@ public partial class MainWindow : Window
         CleanResult Raw);
 
     private readonly CleanService _service = new();
+    private readonly UpdateService _updateService = new();
     private readonly ObservableCollection<ResultItem> _results = [];
     private bool _busy;
+    private bool _updating;
+    private ReleaseInfo? _availableUpdate;
 
     // 현재 선택된 항목의 미리보기 상태 (우측 하단 크롭 영역 좌표)
     private ResultItem? _selected;
@@ -41,6 +45,102 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         ResultList.ItemsSource = _results;
+        VersionText.Text = UpdateService.CurrentVersionDisplay;
+        Loaded += OnWindowLoaded;
+    }
+
+    private async void OnWindowLoaded(object sender, RoutedEventArgs e)
+    {
+        var release = await _updateService.CheckForUpdateAsync();
+        if (release is null)
+            return;
+
+        _availableUpdate = release;
+        BtnUpdate.Content = $"v{release.Version} 업데이트";
+        BtnUpdate.Visibility = Visibility.Visible;
+
+        string summary = FormatReleaseSummary(release.ReleaseNotes);
+        string msg = $"새 버전이 있습니다.\n\n현재 버전: {UpdateService.CurrentVersionDisplay}\n최신 버전: v{release.Version}";
+        if (!string.IsNullOrWhiteSpace(summary))
+            msg += $"\n\n{summary}";
+        msg += "\n\n지금 업데이트할까요?";
+
+        var answer = MessageBox.Show(this, msg, "ConerClean 업데이트", MessageBoxButton.YesNo, MessageBoxImage.Information);
+        if (answer == MessageBoxResult.Yes)
+            await StartUpdateAsync(release);
+    }
+
+    private async void OnUpdateClick(object sender, RoutedEventArgs e)
+    {
+        if (_availableUpdate is { } release)
+            await StartUpdateAsync(release);
+    }
+
+    private async Task StartUpdateAsync(ReleaseInfo release)
+    {
+        if (_updating || _busy)
+            return;
+
+        if (!UpdateService.IsSelfReplaceSupported())
+        {
+            var open = MessageBox.Show(
+                this,
+                $"단일 실행 파일 배포본에서만 자동 교체가 가능합니다.\nGitHub 릴리스 페이지(v{release.Version})를 여시겠습니까?",
+                "ConerClean 업데이트",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Information);
+            if (open == MessageBoxResult.Yes)
+                UpdateService.OpenReleasePage(release.HtmlUrl);
+            return;
+        }
+
+        _updating = true;
+        SetBusy(true);
+        BtnUpdate.IsEnabled = false;
+        StatusText.Text = $"업데이트 v{release.Version} 다운로드 준비 중...";
+
+        try
+        {
+            var progress = new Progress<double>(p =>
+            {
+                StatusText.Text = $"업데이트 v{release.Version} 다운로드 중... {(int)(p * 100)}%";
+            });
+
+            string stagedExe = await _updateService.DownloadAndVerifyAsync(release, progress);
+            StatusText.Text = "무결성 검증 완료 — 업데이트를 적용하고 재실행합니다...";
+            UpdateService.LaunchUpdater(stagedExe);
+            Application.Current.Shutdown(0);
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"업데이트 실패: {ex.Message}";
+            MessageBox.Show(
+                this,
+                $"업데이트를 진행하지 못했습니다.\n\n{ex.Message}",
+                "ConerClean 업데이트 오류",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _updating = false;
+            BtnUpdate.IsEnabled = true;
+            SetBusy(false);
+        }
+    }
+
+    private static string FormatReleaseSummary(string notes)
+    {
+        if (string.IsNullOrWhiteSpace(notes))
+            return string.Empty;
+
+        var lines = notes
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Trim())
+            .Where(l => !l.StartsWith('#'))
+            .Take(6);
+        string joined = string.Join("\n", lines);
+        return joined.Length > 360 ? joined[..360] + "..." : joined;
     }
 
     private OutputFormat SelectedFormat =>
