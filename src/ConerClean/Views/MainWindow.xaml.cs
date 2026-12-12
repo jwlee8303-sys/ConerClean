@@ -1,0 +1,334 @@
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media.Imaging;
+using ConerClean.Core.Detection;
+using ConerClean.Core.Naming;
+using ConerClean.Core.Pipeline;
+using ConerClean.Core.Removal;
+using ConerClean.IO;
+using ConerClean.Services;
+
+namespace ConerClean.Views;
+
+public partial class MainWindow : Window
+{
+    public sealed record ResultItem(
+        string FileName,
+        string Status,
+        string Strategy,
+        string Detail,
+        CleanResult Raw);
+
+    private readonly CleanService _service = new();
+    private readonly ObservableCollection<ResultItem> _results = [];
+    private bool _busy;
+
+    // 현재 선택된 항목의 미리보기 상태 (우측 하단 크롭 영역 좌표)
+    private ResultItem? _selected;
+    private BitmapSource? _beforeBmp;
+    private BitmapSource? _afterBmp;
+    private int _cropX, _cropY, _cropW, _cropH;
+
+    // 수동 드래그 선택 상태 (미리보기 픽셀 좌표)
+    private bool _dragging;
+    private Point _dragStart;
+    private Rect? _selectedCropRect;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        ResultList.ItemsSource = _results;
+    }
+
+    private OutputFormat SelectedFormat =>
+        Enum.Parse<OutputFormat>((string)((ComboBoxItem)FormatBox.SelectedItem).Tag);
+
+    private void OnDragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = !_busy && e.Data.GetDataPresent(DataFormats.FileDrop)
+            ? DragDropEffects.Copy
+            : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private async void OnDrop(object sender, DragEventArgs e)
+    {
+        if (_busy || e.Data.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length == 0)
+            return;
+
+        var format = SelectedFormat;
+        SetBusy(true);
+        int done = 0, ok = 0;
+        try
+        {
+            foreach (var path in paths)
+            {
+                StatusText.Text = $"처리 중... ({done + 1}/{paths.Length}) {Path.GetFileName(path)}";
+                var result = await Task.Run(() => _service.Process(path, format));
+                done++;
+                if (result.Status == CleanStatus.Success) ok++;
+
+                var item = ToItem(result);
+                _results.Insert(0, item);
+            }
+            StatusText.Text = $"{paths.Length}개 중 {ok}개 완료";
+            if (_results.Count > 0)
+                ResultList.SelectedIndex = 0;
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private async void OnResultSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        _selected = ResultList.SelectedItem as ResultItem;
+        ClearSelectionOverlay();
+        if (_selected is null || !File.Exists(_selected.Raw.InputPath))
+        {
+            PreviewImage.Source = null;
+            DetectedRect.Visibility = Visibility.Collapsed;
+            UpdateManualButtons();
+            return;
+        }
+
+        var item = _selected;
+        try
+        {
+            var (before, after, cx, cy, cw, ch) = await Task.Run(() => BuildPreview(item.Raw));
+            if (_selected != item) return;
+
+            _beforeBmp = before;
+            _afterBmp = after;
+            _cropX = cx; _cropY = cy; _cropW = cw; _cropH = ch;
+
+            RadioAfter.IsEnabled = after is not null;
+            if (after is null)
+                RadioBefore.IsChecked = true;
+
+            RefreshPreviewImage();
+            UpdatePreviewInfo(item.Raw);
+        }
+        catch (Exception ex)
+        {
+            PreviewInfoText.Text = $"미리보기 로드 실패: {ex.Message}";
+        }
+    }
+
+    private void OnPreviewModeChanged(object sender, RoutedEventArgs e)
+    {
+        if (IsLoaded)
+            RefreshPreviewImage();
+    }
+
+    private void OnPreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_busy || _selected is null || PreviewImage.Source is null) return;
+        _dragging = true;
+        _dragStart = ClampToImage(e.GetPosition(PreviewImage));
+        PreviewHost.CaptureMouse();
+        UpdateSelectionRectangle(_dragStart, _dragStart);
+    }
+
+    private void OnPreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_dragging) return;
+        var cur = ClampToImage(e.GetPosition(PreviewImage));
+        UpdateSelectionRectangle(_dragStart, cur);
+    }
+
+    private void OnPreviewMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_dragging) return;
+        _dragging = false;
+        PreviewHost.ReleaseMouseCapture();
+        var end = ClampToImage(e.GetPosition(PreviewImage));
+        UpdateSelectionRectangle(_dragStart, end);
+
+        double w = Math.Abs(end.X - _dragStart.X);
+        double h = Math.Abs(end.Y - _dragStart.Y);
+        if (w < 4 || h < 4)
+        {
+            ClearSelectionOverlay();
+        }
+        else
+        {
+            _selectedCropRect = new Rect(
+                Math.Min(_dragStart.X, end.X),
+                Math.Min(_dragStart.Y, end.Y),
+                w, h);
+        }
+        UpdateManualButtons();
+    }
+
+    private void OnManualAutoClick(object sender, RoutedEventArgs e) => RunManualAsync(ManualRemoveMode.Auto);
+    private void OnManualClearClick(object sender, RoutedEventArgs e) => RunManualAsync(ManualRemoveMode.TransparentClear);
+    private void OnManualInpaintClick(object sender, RoutedEventArgs e) => RunManualAsync(ManualRemoveMode.Inpaint);
+
+    private async void RunManualAsync(ManualRemoveMode mode)
+    {
+        if (_busy || _selected is null || _selectedCropRect is not { } rect) return;
+        if (PreviewImage.ActualWidth <= 0 || PreviewImage.ActualHeight <= 0) return;
+
+        // UI 미리보기 좌표 → 원본 이미지 좌표 변환
+        double scaleX = _cropW / PreviewImage.ActualWidth;
+        double scaleY = _cropH / PreviewImage.ActualHeight;
+        int imgX = _cropX + (int)Math.Floor(rect.X * scaleX);
+        int imgY = _cropY + (int)Math.Floor(rect.Y * scaleY);
+        int imgW = Math.Max(4, (int)Math.Ceiling(rect.Width * scaleX));
+        int imgH = Math.Max(4, (int)Math.Ceiling(rect.Height * scaleY));
+
+        var inputPath = _selected.Raw.InputPath;
+        var format = SelectedFormat;
+
+        SetBusy(true);
+        StatusText.Text = $"수동 제거 중... {Path.GetFileName(inputPath)}";
+        try
+        {
+            var result = await Task.Run(() => _service.ProcessManual(inputPath, format, imgX, imgY, imgW, imgH, mode));
+            var newItem = ToItem(result);
+            int idx = _results.IndexOf(_selected);
+            if (idx >= 0)
+            {
+                _results[idx] = newItem;
+                ResultList.SelectedIndex = idx;
+            }
+            StatusText.Text = result.Status == CleanStatus.Success
+                ? $"수동 제거 완료 → {Path.GetFileName(result.OutputPath)}"
+                : $"수동 제거 실패: {result.Message}";
+        }
+        finally
+        {
+            ClearSelectionOverlay();
+            SetBusy(false);
+        }
+    }
+
+    private void RefreshPreviewImage()
+    {
+        var bmp = (RadioAfter.IsChecked == true && _afterBmp is not null) ? _afterBmp : _beforeBmp;
+        PreviewImage.Source = bmp;
+
+        if (_selected?.Raw.Detection is { } det && bmp is not null && _cropW > 0 && _cropH > 0)
+        {
+            PreviewImage.Dispatcher.BeginInvoke(() => DrawDetectedOverlay(det));
+        }
+        else
+        {
+            DetectedRect.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void DrawDetectedOverlay(DetectionResult det)
+    {
+        if (PreviewImage.ActualWidth <= 0 || PreviewImage.ActualHeight <= 0 || _cropW <= 0 || _cropH <= 0)
+        {
+            DetectedRect.Visibility = Visibility.Collapsed;
+            return;
+        }
+        double sx = PreviewImage.ActualWidth / _cropW;
+        double sy = PreviewImage.ActualHeight / _cropH;
+        double x = (det.X - _cropX) * sx;
+        double y = (det.Y - _cropY) * sy;
+        double w = det.Width * sx;
+        double h = det.Height * sy;
+
+        if (x + w < 0 || y + h < 0 || x > PreviewImage.ActualWidth || y > PreviewImage.ActualHeight)
+        {
+            DetectedRect.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        Canvas.SetLeft(DetectedRect, Math.Max(0, x));
+        Canvas.SetTop(DetectedRect, Math.Max(0, y));
+        DetectedRect.Width = Math.Max(2, w);
+        DetectedRect.Height = Math.Max(2, h);
+        DetectedRect.Visibility = Visibility.Visible;
+    }
+
+    private void UpdateSelectionRectangle(Point a, Point b)
+    {
+        Canvas.SetLeft(SelectionRect, Math.Min(a.X, b.X));
+        Canvas.SetTop(SelectionRect, Math.Min(a.Y, b.Y));
+        SelectionRect.Width = Math.Abs(b.X - a.X);
+        SelectionRect.Height = Math.Abs(b.Y - a.Y);
+        SelectionRect.Visibility = Visibility.Visible;
+    }
+
+    private void ClearSelectionOverlay()
+    {
+        _selectedCropRect = null;
+        SelectionRect.Visibility = Visibility.Collapsed;
+        UpdateManualButtons();
+    }
+
+    private Point ClampToImage(Point p) => new(
+        Math.Clamp(p.X, 0, Math.Max(0, PreviewImage.ActualWidth)),
+        Math.Clamp(p.Y, 0, Math.Max(0, PreviewImage.ActualHeight)));
+
+    private void UpdateManualButtons()
+    {
+        bool enabled = !_busy && _selected is not null && _selectedCropRect is not null;
+        BtnManualAuto.IsEnabled = enabled;
+        BtnManualClear.IsEnabled = enabled;
+        BtnManualInpaint.IsEnabled = enabled;
+    }
+
+    private void SetBusy(bool busy)
+    {
+        _busy = busy;
+        FormatBox.IsEnabled = !busy;
+        UpdateManualButtons();
+    }
+
+    private void UpdatePreviewInfo(CleanResult raw)
+    {
+        if (raw.Detection is { } d)
+        {
+            PreviewInfoText.Text =
+                $"탐지: ({d.X},{d.Y}) {d.Width}×{d.Height} | 강도 α≈{d.EstimatedAlpha:F2} | 방식: {CleanService.StrategyText(raw.Strategy)} | 드래그로 수동 재지정 가능";
+        }
+        else
+        {
+            PreviewInfoText.Text = "자동 미검출 — 미리보기에서 워터마크 영역을 드래그한 뒤 아래 수동 버튼을 누르세요.";
+        }
+    }
+
+    private static (BitmapSource Before, BitmapSource? After, int CropX, int CropY, int CropW, int CropH) BuildPreview(CleanResult raw)
+    {
+        var beforeMedia = ImageIo.Load(raw.InputPath);
+        var f0 = beforeMedia.Frames[0];
+        int cw = Math.Min(f0.Width, 260);
+        int ch = Math.Min(f0.Height, 260);
+        int cx = f0.Width - cw;
+        int cy = f0.Height - ch;
+
+        var beforeBmp = ImageIo.ToPreviewBitmap(f0.Crop(cx, cy, cw, ch));
+        BitmapSource? afterBmp = null;
+
+        if (raw.OutputPath is not null && File.Exists(raw.OutputPath))
+        {
+            var afterMedia = ImageIo.Load(raw.OutputPath);
+            afterBmp = ImageIo.ToPreviewBitmap(afterMedia.Frames[0].Crop(cx, cy, cw, ch));
+        }
+
+        return (beforeBmp, afterBmp, cx, cy, cw, ch);
+    }
+
+    private static ResultItem ToItem(CleanResult r)
+    {
+        string detail = r.Status == CleanStatus.Success
+            ? Path.GetFileName(r.OutputPath!)
+            : r.Message ?? string.Empty;
+        return new ResultItem(
+            Path.GetFileName(r.InputPath),
+            CleanService.StatusText(r.Status),
+            CleanService.StrategyText(r.Strategy),
+            detail,
+            r);
+    }
+}

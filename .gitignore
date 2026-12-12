@@ -1,0 +1,19 @@
+# .NET build outputs
+bin/
+obj/
+artifacts/
+*.user
+*.suo
+*.cache
+TestResults/
+
+# IDE / OS
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Local sample images (copyright / private)
+samples/
