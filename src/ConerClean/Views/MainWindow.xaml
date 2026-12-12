@@ -12,12 +12,13 @@
     <Grid Margin="14">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <!-- 상단 툴바 -->
-        <DockPanel Grid.Row="0" Margin="0,0,0,10">
+        <DockPanel Grid.Row="0" Margin="0,0,0,8">
             <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
                 <TextBlock Text="출력 형식:" VerticalAlignment="Center" Margin="0,0,8,0" FontWeight="SemiBold" Foreground="#222" />
                 <ComboBox x:Name="FormatBox" Width="130" SelectedIndex="0" VerticalContentAlignment="Center">
@@ -61,8 +62,67 @@
             </StackPanel>
         </DockPanel>
 
+        <!-- 저장 폴더 지정 바 -->
+        <Grid Grid.Row="1" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <TextBlock Grid.Column="0"
+                       Text="저장 폴더:"
+                       VerticalAlignment="Center"
+                       Margin="0,0,8,0"
+                       FontWeight="SemiBold"
+                       Foreground="#222" />
+            <TextBox x:Name="OutputDirBox"
+                     Grid.Column="1"
+                     IsReadOnly="True"
+                     VerticalContentAlignment="Center"
+                     Padding="6,3"
+                     Background="White"
+                     BorderBrush="#CBD5E1"
+                     Foreground="#334155"
+                     Text="원본과 같은 폴더" />
+            <Button x:Name="BtnSelectOutputDir"
+                    Grid.Column="2"
+                    Content="폴더 선택"
+                    Margin="6,0,0,0"
+                    Padding="10,3"
+                    Background="White"
+                    BorderBrush="#CBD5E1"
+                    Foreground="#1E293B"
+                    Cursor="Hand"
+                    Click="OnSelectOutputDirClick" />
+            <Button x:Name="BtnResetOutputDir"
+                    Grid.Column="3"
+                    Content="기본값"
+                    Margin="4,0,0,0"
+                    Padding="8,3"
+                    Background="White"
+                    BorderBrush="#CBD5E1"
+                    Foreground="#475569"
+                    IsEnabled="False"
+                    Cursor="Hand"
+                    Click="OnResetOutputDirClick" />
+            <Button x:Name="BtnOpenOutputDir"
+                    Grid.Column="4"
+                    Content="열기"
+                    Margin="4,0,0,0"
+                    Padding="8,3"
+                    Background="White"
+                    BorderBrush="#CBD5E1"
+                    Foreground="#475569"
+                    IsEnabled="False"
+                    Cursor="Hand"
+                    Click="OnOpenOutputDirClick" />
+        </Grid>
+
         <!-- 본문 2단 레이아웃 -->
-        <Grid Grid.Row="1">
+        <Grid Grid.Row="2">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="1.2*" />
                 <ColumnDefinition Width="12" />
@@ -176,7 +236,7 @@
 
         <!-- 하단 상태바 -->
         <TextBlock x:Name="StatusText"
-                   Grid.Row="2"
+                   Grid.Row="3"
                    Margin="2,8,2,0"
                    FontSize="11.5"
                    Foreground="#64748B"

@@ -42,4 +42,34 @@ public class OutputNamerTests
         Assert.Equal(".png", OutputNamer.ResolveExtension("pic.webp", OutputFormat.Original));
         Assert.Equal(".gif", OutputNamer.ResolveExtension("pic.png", OutputFormat.Gif));
     }
+
+    [Fact]
+    public void GetOutputPath_UsesCustomOutputDirectoryAndAvoidsCollisions()
+    {
+        string customDir = Path.Combine("custom", "out");
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            Path.Combine(customDir, "photo_Clean.png"),
+        };
+
+        string result = OutputNamer.GetOutputPath(
+            Path.Combine("source", "photo.png"),
+            OutputFormat.Original,
+            existing.Contains,
+            outputDirectory: customDir);
+
+        Assert.Equal(Path.Combine(customDir, "photo_Clean (2).png"), result);
+    }
+
+    [Fact]
+    public void GetOutputPath_BlankOutputDirectoryFallsBackToSourceDir()
+    {
+        string result = OutputNamer.GetOutputPath(
+            Path.Combine("source", "photo.png"),
+            OutputFormat.Original,
+            _ => false,
+            outputDirectory: "   ");
+
+        Assert.Equal(Path.Combine("source", "photo_Clean.png"), result);
+    }
 }

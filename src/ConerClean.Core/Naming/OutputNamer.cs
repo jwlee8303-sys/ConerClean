@@ -38,12 +38,21 @@ public static class OutputNamer
             : ".png",
     };
 
-    public static string GetOutputPath(string inputPath, OutputFormat format, Func<string, bool>? exists = null)
+    /// <summary>
+    /// 결과 파일 경로를 만든다. <paramref name="outputDirectory"/>가 비어 있으면 입력과 같은 폴더를 사용한다.
+    /// </summary>
+    public static string GetOutputPath(
+        string inputPath,
+        OutputFormat format,
+        Func<string, bool>? exists = null,
+        string? outputDirectory = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(inputPath);
         exists ??= File.Exists;
 
-        string dir = Path.GetDirectoryName(inputPath) ?? string.Empty;
+        string dir = string.IsNullOrWhiteSpace(outputDirectory)
+            ? (Path.GetDirectoryName(inputPath) ?? string.Empty)
+            : outputDirectory.Trim();
         string name = Path.GetFileNameWithoutExtension(inputPath) + Suffix;
         string ext = ResolveExtension(inputPath, format);
 

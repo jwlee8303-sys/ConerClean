@@ -1,9 +1,11 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media.Imaging;
+using Microsoft.Win32;
 using ConerClean.Core.Detection;
 using ConerClean.Core.Naming;
 using ConerClean.Core.Pipeline;
@@ -25,6 +27,7 @@ public partial class MainWindow : Window
 
     private readonly CleanService _service = new();
     private readonly UpdateService _updateService = new();
+    private readonly AppSettings _settings;
     private readonly ObservableCollection<ResultItem> _results = [];
     private bool _busy;
     private bool _updating;
@@ -47,7 +50,75 @@ public partial class MainWindow : Window
         InitializeComponent();
         ResultList.ItemsSource = _results;
         VersionText.Text = UpdateService.CurrentVersionDisplay;
+        _settings = AppSettings.Load();
+        RefreshOutputDirUi();
         Loaded += OnWindowLoaded;
+    }
+
+    private void OnSelectOutputDirClick(object sender, RoutedEventArgs e)
+    {
+        if (_busy) return;
+        var dialog = new OpenFolderDialog
+        {
+            Title = "결과물을 저장할 폴더를 선택하세요",
+            Multiselect = false,
+        };
+        if (!string.IsNullOrWhiteSpace(_settings.OutputDirectory) && Directory.Exists(_settings.OutputDirectory))
+            dialog.InitialDirectory = _settings.OutputDirectory;
+
+        if (dialog.ShowDialog(this) != true || string.IsNullOrWhiteSpace(dialog.FolderName))
+            return;
+
+        _settings.OutputDirectory = dialog.FolderName;
+        SaveSettingsSafe();
+        RefreshOutputDirUi();
+        StatusText.Text = $"저장 폴더 설정됨: {_settings.OutputDirectory}";
+    }
+
+    private void OnResetOutputDirClick(object sender, RoutedEventArgs e)
+    {
+        if (_busy || string.IsNullOrWhiteSpace(_settings.OutputDirectory)) return;
+        _settings.OutputDirectory = null;
+        SaveSettingsSafe();
+        RefreshOutputDirUi();
+        StatusText.Text = "저장 폴더를 기본값(원본과 같은 폴더)으로 되돌렸습니다.";
+    }
+
+    private void OnOpenOutputDirClick(object sender, RoutedEventArgs e)
+    {
+        string? dir = _settings.OutputDirectory;
+        if (string.IsNullOrWhiteSpace(dir)) return;
+        try
+        {
+            if (!Directory.Exists(dir))
+                Directory.CreateDirectory(dir);
+            Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"폴더 열기 실패: {ex.Message}";
+        }
+    }
+
+    private void RefreshOutputDirUi()
+    {
+        bool hasCustom = !string.IsNullOrWhiteSpace(_settings.OutputDirectory);
+        OutputDirBox.Text = hasCustom ? _settings.OutputDirectory! : "원본과 같은 폴더";
+        OutputDirBox.ToolTip = hasCustom ? _settings.OutputDirectory : "원본 이미지와 같은 폴더에 저장됩니다.";
+        BtnResetOutputDir.IsEnabled = !_busy && hasCustom;
+        BtnOpenOutputDir.IsEnabled = hasCustom;
+    }
+
+    private void SaveSettingsSafe()
+    {
+        try
+        {
+            _settings.Save();
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"설정 저장 실패: {ex.Message}";
+        }
     }
 
     private async void OnWindowLoaded(object sender, RoutedEventArgs e)
@@ -212,6 +283,7 @@ public partial class MainWindow : Window
             return;
 
         var format = SelectedFormat;
+        string? outputDir = _settings.OutputDirectory;
         SetBusy(true);
         int done = 0, ok = 0;
         try
@@ -219,7 +291,7 @@ public partial class MainWindow : Window
             foreach (var path in paths)
             {
                 StatusText.Text = $"처리 중... ({done + 1}/{paths.Length}) {Path.GetFileName(path)}";
-                var result = await Task.Run(() => _service.Process(path, format));
+                var result = await Task.Run(() => _service.Process(path, format, outputDir));
                 done++;
                 if (result.Status == CleanStatus.Success) ok++;
 
@@ -336,12 +408,13 @@ public partial class MainWindow : Window
 
         var inputPath = _selected.Raw.InputPath;
         var format = SelectedFormat;
+        string? outputDir = _settings.OutputDirectory;
 
         SetBusy(true);
         StatusText.Text = $"수동 제거 중... {Path.GetFileName(inputPath)}";
         try
         {
-            var result = await Task.Run(() => _service.ProcessManual(inputPath, format, imgX, imgY, imgW, imgH, mode));
+            var result = await Task.Run(() => _service.ProcessManual(inputPath, format, imgX, imgY, imgW, imgH, mode, outputDir));
             var newItem = ToItem(result);
             int idx = _results.IndexOf(_selected);
             if (idx >= 0)
@@ -434,6 +507,8 @@ public partial class MainWindow : Window
     {
         _busy = busy;
         FormatBox.IsEnabled = !busy;
+        BtnSelectOutputDir.IsEnabled = !busy;
+        BtnResetOutputDir.IsEnabled = !busy && !string.IsNullOrWhiteSpace(_settings.OutputDirectory);
         UpdateManualButtons();
     }
 

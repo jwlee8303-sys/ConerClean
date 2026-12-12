@@ -12,7 +12,7 @@ internal sealed class CleanService
 {
     private readonly WatermarkCleaner _cleaner = WatermarkCleaner.CreateDefault();
 
-    public CleanResult Process(string path, OutputFormat format)
+    public CleanResult Process(string path, OutputFormat format, string? outputDirectory = null)
     {
         try
         {
@@ -36,7 +36,7 @@ internal sealed class CleanService
             if (outcome == CleanOutcome.NotDetected)
                 return new CleanResult(path, CleanStatus.NotDetected, Message: "워터마크를 찾지 못했습니다.");
 
-            string output = SaveWithRetry(media, path, format);
+            string output = SaveWithRetry(media, path, format, outputDirectory);
             return new CleanResult(path, CleanStatus.Success, output, Detection: detection, Strategy: strategy);
         }
         catch (Exception ex)
@@ -50,7 +50,8 @@ internal sealed class CleanService
         string inputPath,
         OutputFormat format,
         int x, int y, int w, int h,
-        ManualRemoveMode mode)
+        ManualRemoveMode mode,
+        string? outputDirectory = null)
     {
         try
         {
@@ -59,7 +60,7 @@ internal sealed class CleanService
 
             var media = ImageIo.Load(inputPath);
             var strat = _cleaner.CleanManual(media.Frames, x, y, w, h, mode);
-            string output = SaveWithRetry(media, inputPath, format);
+            string output = SaveWithRetry(media, inputPath, format, outputDirectory);
             var det = new DetectionResult(x, y, w, h, 1.0, DetectionMethod.ManualSelection, 1f, 0, strat == RemovalStrategyKind.TransparentClear);
             return new CleanResult(inputPath, CleanStatus.Success, output, Message: "수동 제거 완료", Detection: det, Strategy: strat);
         }
@@ -69,11 +70,14 @@ internal sealed class CleanService
         }
     }
 
-    private static string SaveWithRetry(ImageIo.LoadedMedia media, string inputPath, OutputFormat format)
+    private static string SaveWithRetry(ImageIo.LoadedMedia media, string inputPath, OutputFormat format, string? outputDirectory)
     {
+        if (!string.IsNullOrWhiteSpace(outputDirectory))
+            Directory.CreateDirectory(outputDirectory.Trim());
+
         for (int attempt = 0; ; attempt++)
         {
-            string output = OutputNamer.GetOutputPath(inputPath, format);
+            string output = OutputNamer.GetOutputPath(inputPath, format, outputDirectory: outputDirectory);
             try
             {
                 ImageIo.Save(media, output);

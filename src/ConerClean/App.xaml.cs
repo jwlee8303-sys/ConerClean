@@ -38,10 +38,11 @@ public partial class App : Application
             return;
         }
 
-        // exe 아이콘에 드롭: 창 없이 원본 확장자로 일괄 처리 후 종료 (속도 유지를 위해 업데이트 확인 생략)
+        // exe 아이콘에 드롭: 창 없이 원본 확장자로 일괄 처리 후 종료 (저장된 출력 폴더 설정 반영)
+        var settings = AppSettings.Load();
         var service = new CleanService();
         var failures = e.Args
-            .Select(path => service.Process(path, OutputFormat.Original))
+            .Select(path => service.Process(path, OutputFormat.Original, settings.OutputDirectory))
             .Where(r => r.Status != CleanStatus.Success)
             .ToList();
 
