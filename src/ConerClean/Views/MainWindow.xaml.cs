@@ -28,6 +28,7 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<ResultItem> _results = [];
     private bool _busy;
     private bool _updating;
+    private bool _checkingUpdate;
     private ReleaseInfo? _availableUpdate;
 
     // 현재 선택된 항목의 미리보기 상태 (우측 하단 크롭 영역 좌표)
@@ -55,6 +56,55 @@ public partial class MainWindow : Window
         if (release is null)
             return;
 
+        await PromptAvailableUpdateAsync(release);
+    }
+
+    private async void OnCheckUpdateClick(object sender, RoutedEventArgs e)
+    {
+        if (_checkingUpdate || _updating)
+            return;
+
+        _checkingUpdate = true;
+        BtnCheckUpdate.IsEnabled = false;
+        StatusText.Text = "최신 버전을 확인하는 중...";
+        try
+        {
+            var result = await _updateService.CheckForUpdateDetailedAsync();
+            switch (result.Status)
+            {
+                case UpdateService.UpdateCheckStatus.UpdateAvailable when result.Release is { } release:
+                    StatusText.Text = $"새 버전(v{release.Version})이 있습니다.";
+                    await PromptAvailableUpdateAsync(release);
+                    break;
+                case UpdateService.UpdateCheckStatus.UpToDate:
+                    StatusText.Text = $"현재 최신 버전({UpdateService.CurrentVersionDisplay})입니다.";
+                    MessageBox.Show(
+                        this,
+                        $"현재 최신 버전({UpdateService.CurrentVersionDisplay})을 사용 중입니다.",
+                        "ConerClean 업데이트",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                    break;
+                default:
+                    StatusText.Text = "최신 버전을 확인하지 못했습니다.";
+                    MessageBox.Show(
+                        this,
+                        $"최신 버전을 확인하지 못했습니다.\n\n{result.ErrorMessage ?? "인터넷 연결을 확인한 뒤 다시 시도해 주세요."}",
+                        "ConerClean 업데이트",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                    break;
+            }
+        }
+        finally
+        {
+            _checkingUpdate = false;
+            BtnCheckUpdate.IsEnabled = !_updating;
+        }
+    }
+
+    private async Task PromptAvailableUpdateAsync(ReleaseInfo release)
+    {
         _availableUpdate = release;
         BtnUpdate.Content = $"v{release.Version} 업데이트";
         BtnUpdate.Visibility = Visibility.Visible;
@@ -97,6 +147,7 @@ public partial class MainWindow : Window
         _updating = true;
         SetBusy(true);
         BtnUpdate.IsEnabled = false;
+        BtnCheckUpdate.IsEnabled = false;
         StatusText.Text = $"업데이트 v{release.Version} 다운로드 준비 중...";
 
         try
@@ -125,6 +176,7 @@ public partial class MainWindow : Window
         {
             _updating = false;
             BtnUpdate.IsEnabled = true;
+            BtnCheckUpdate.IsEnabled = !_checkingUpdate;
             SetBusy(false);
         }
     }

@@ -62,11 +62,27 @@ internal sealed class UpdateService
         return !File.Exists(Path.Combine(dir, "ConerClean.dll"));
     }
 
+    public enum UpdateCheckStatus
+    {
+        UpToDate,
+        UpdateAvailable,
+        Failed,
+    }
+
+    public sealed record UpdateCheckResult(UpdateCheckStatus Status, ReleaseInfo? Release = null, string? ErrorMessage = null);
+
     /// <summary>
     /// GitHub Releases API에서 최신 정식 버전을 확인한다.
-    /// 오프라인·오류·동일/하위 버전·드래프트/프리릴리스인 경우 null 반환.
+    /// 오프라인·오류·동일/하위 버전·드래프트/프리릴리스인 경우 null 반환(자동 시작 확인용).
     /// </summary>
     public async Task<ReleaseInfo?> CheckForUpdateAsync(CancellationToken ct = default)
+    {
+        var result = await CheckForUpdateDetailedAsync(ct);
+        return result.Status == UpdateCheckStatus.UpdateAvailable ? result.Release : null;
+    }
+
+    /// <summary>수동 확인용 상세 결과(최신 버전 여부 / 업데이트 가능 / 네트워크·API 오류 구분).</summary>
+    public async Task<UpdateCheckResult> CheckForUpdateDetailedAsync(CancellationToken ct = default)
     {
         try
         {
@@ -75,18 +91,24 @@ internal sealed class UpdateService
 
             using var resp = await Http.GetAsync(LatestReleaseApiUrl, HttpCompletionOption.ResponseContentRead, cts.Token);
             if (!resp.IsSuccessStatusCode)
-                return null;
+                return new UpdateCheckResult(UpdateCheckStatus.Failed, ErrorMessage: $"서버 응답 오류 ({(int)resp.StatusCode})");
 
             string json = await resp.Content.ReadAsStringAsync(cts.Token);
             var release = ReleaseInfo.ParseFromGitHubJson(json);
             if (release is null)
-                return null;
+                return new UpdateCheckResult(UpdateCheckStatus.UpToDate);
 
-            return release.Version > CurrentVersion ? release : null;
+            return release.Version > CurrentVersion
+                ? new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, release)
+                : new UpdateCheckResult(UpdateCheckStatus.UpToDate, release);
         }
-        catch
+        catch (TaskCanceledException)
         {
-            return null;
+            return new UpdateCheckResult(UpdateCheckStatus.Failed, ErrorMessage: "요청 시간이 초과되었습니다.");
+        }
+        catch (Exception ex)
+        {
+            return new UpdateCheckResult(UpdateCheckStatus.Failed, ErrorMessage: ex.Message);
         }
     }
 
